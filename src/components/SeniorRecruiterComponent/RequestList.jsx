@@ -1,0 +1,471 @@
+import { useState, useEffect, useCallback } from "react";
+import { useNavigate } from "react-router-dom";
+import { getCampaignRequestList } from "../../service/api2.js";
+import { formatDateFromAPI } from "../../config/formatDate.js";
+import SeniorPagination from "./SeniorPagination";
+
+const getRequestTypeLabel = (requestType) => {
+  // Normalize requestType to lowercase for comparison
+  const normalizedType = requestType?.toLowerCase() || "";
+  switch (normalizedType) {
+    case "recruitment":
+      return "Recruitment";
+    case "promotion":
+      return "Promotion";
+    default:
+      return requestType || "Unknown";
+  }
+};
+
+// Hàm lấy màu cho Position (Purser và Cabin Crew với màu khác, không trùng với Type)
+const getPositionColor = (position) => {
+  if (!position) return "bg-gray-100 text-gray-800 border-gray-300";
+
+  const pos = position.toLowerCase();
+  if (pos.includes("purser")) {
+    return "bg-orange-100 text-orange-800 border-orange-300";
+  } else if (pos.includes("cabin crew")) {
+    return "bg-teal-100 text-teal-800 border-teal-300";
+  }
+  return "bg-gray-100 text-gray-800 border-gray-300";
+};
+
+// Hàm lấy màu cho Partner (các airline khác nhau với màu khác nhau)
+const getPartnerColor = (partnerName) => {
+  if (!partnerName) return "bg-gray-100 text-gray-800 border-gray-300";
+
+  const partner = partnerName.toLowerCase();
+  // Có thể thêm các airline cụ thể với màu riêng
+  if (
+    partner.includes("vietnam airlines") ||
+    partner.includes("vietnamairlines")
+  ) {
+    return "bg-yellow-100 text-yellow-800 border-yellow-300";
+  } else if (partner.includes("vietjet") || partner.includes("viet jet")) {
+    return "bg-red-100 text-red-800 border-red-300";
+  } else if (partner.includes("bamboo") || partner.includes("bamboo airways")) {
+    return "bg-green-100 text-green-800 border-green-300";
+  } else if (partner.includes("jetstar") || partner.includes("sun phuquoc")) {
+    return "bg-indigo-100 text-indigo-800 border-indigo-300";
+  }
+  // Màu mặc định cho các partner khác
+  return "bg-cyan-100 text-cyan-800 border-cyan-300";
+};
+
+const RequestList = ({
+  search = "",
+  partnerFilter = "all",
+  airlinePartners = [],
+}) => {
+  const navigate = useNavigate();
+  const [requests, setRequests] = useState([]); // Store requests from current page
+  const [loading, setLoading] = useState(true);
+  const [isInitialLoad, setIsInitialLoad] = useState(true);
+  const [error, setError] = useState(null);
+  const [statusFilter] = useState("approved"); // Default to approved for Senior, no UI to change it
+  const [pagination, setPagination] = useState({
+    currentPage: 1,
+    pageSize: 5,
+    totalRecords: 0,
+    totalPages: 0,
+    hasNextPage: false,
+    hasPreviousPage: false,
+  });
+
+  // Tìm partnerId từ partner name được chọn
+  const getPartnerIdFromName = useCallback(
+    (partnerName) => {
+      if (partnerName === "all" || !partnerName) return null;
+      const partner = airlinePartners.find(
+        (p) => p.partnerName === partnerName
+      );
+      return partner?.partnerId || null;
+    },
+    [airlinePartners]
+  );
+
+  // Map status filter to API status number
+  const getStatusNumber = (statusFilter) => {
+    if (statusFilter === "all") {
+      return undefined; // Don't filter by status when "all" is selected
+    }
+    switch (statusFilter) {
+      case "approved":
+        return 2;
+      case "rejected":
+        return 3;
+      case "pending_approval":
+        return 1;
+      default:
+        return 2; // Default to approved
+    }
+  };
+
+  const fetchRequests = async (page = 1, showLoading = true) => {
+    if (showLoading) {
+      setLoading(true);
+    }
+    setError(null);
+    try {
+      const pageSize = 5; // 5 requests per page
+
+      // Base params for fetching
+      const partnerId = getPartnerIdFromName(partnerFilter);
+      const statusNumber = getStatusNumber(statusFilter);
+      const baseParams = {
+        page: page,
+        pageSize: pageSize,
+        searchTerm: search || undefined,
+      };
+      if (statusNumber !== undefined) {
+        baseParams.status = statusNumber; // Only add status if not "all"
+      }
+      if (partnerId) {
+        baseParams.partnerId = partnerId;
+      }
+
+      const result = await getCampaignRequestList(baseParams);
+
+      if (!result.success) {
+        console.error("Error fetching requests:", result.error);
+        setRequests([]);
+        setError(result.error || "Unable to fetch requests");
+        return;
+      }
+
+      // Handle different response structures
+      let items = [];
+      if (Array.isArray(result.data)) {
+        items = result.data;
+      } else if (result.data?.items && Array.isArray(result.data.items)) {
+        items = result.data.items;
+      }
+
+      // Helper function to map API requestType to component requestType (normalize to lowercase)
+      const mapRequestType = (requestType) => {
+        if (!requestType) return "";
+        const typeMap = {
+          Recruitment: "recruitment",
+          Promotion: "promotion",
+        };
+        return typeMap[requestType] || requestType.toLowerCase();
+      };
+
+      // Helper function to normalize status from API (reuse logic from StatusBadge)
+      const normalizeStatusFromAPI = (status) => {
+        if (!status) return "pending_approval";
+        if (typeof status === "number") {
+          if (status === 2) return "approved";
+          if (status === 3) return "rejected";
+          return "pending_approval";
+        }
+        const statusLower = String(status).toLowerCase().trim();
+        if (statusLower === "approved" || statusLower === "approve")
+          return "approved";
+        if (statusLower === "rejected" || statusLower === "reject")
+          return "rejected";
+        if (
+          statusLower === "pending" ||
+          statusLower === "pending_approval" ||
+          statusLower === "pending approval"
+        )
+          return "pending_approval";
+        return "pending_approval";
+      };
+
+      // Map API data to component structure
+      const mappedRequests = items.map((item) => ({
+        requestId: item.requestId || item.id || item.requestID || item.Id,
+        campaignName:
+          item.campaignName || item.name || "Request name not available",
+        description: item.description || "No description",
+        targetQuantity: item.targetQuantity || 0,
+        requestType: mapRequestType(item.requestType),
+        status: normalizeStatusFromAPI(item.status), // Normalize status from API
+        rejectReason: item.rejectReason || "No reject reason",
+        approvedAt: item.approvedAt || "No approved at",
+        rejectedAt: item.rejectedAt || "No rejected at",
+        partnerName: item.partnerName || item.partnerUsername || null,
+        partnerUsername: item.partnerUsername || item.partnerName || null,
+        dueDate: item.dueDate || "No due date",
+        position:
+          item.position || item.role || item.requestType || "No position",
+      }));
+
+      setRequests(mappedRequests);
+
+      // Save pagination info from API if provided
+      const paginationInfo = result.data?.pagination || result.pagination;
+      if (paginationInfo) {
+        setPagination((prev) => ({
+          ...prev,
+          ...paginationInfo,
+          pageSize: pageSize,
+        }));
+      } else {
+        // Fallback pagination when API does not return it
+        setPagination((prev) => ({
+          ...prev,
+          currentPage: page,
+          pageSize: pageSize,
+          totalRecords: mappedRequests.length,
+          totalPages: 1,
+          hasNextPage: false,
+          hasPreviousPage: false,
+        }));
+      }
+    } catch (error) {
+      console.error("Error fetching requests:", error);
+      setRequests([]);
+      setError(
+        error.message || "An error occurred while loading the request list"
+      );
+    } finally {
+      if (showLoading) {
+        setLoading(false);
+      }
+      setIsInitialLoad(false);
+    }
+  };
+
+  // Initial load - fetch page 1 when component mounts
+  useEffect(() => {
+    fetchRequests(1, true);
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, []);
+
+  // Fetch lại khi filter thay đổi - reset về page 1 (không hiển thị loading)
+  useEffect(() => {
+    if (!isInitialLoad) {
+      setPagination((prev) => ({ ...prev, currentPage: 1 }));
+      fetchRequests(1, false);
+    }
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [search, partnerFilter, statusFilter, getPartnerIdFromName]);
+
+  const handlePageChange = (page) => {
+    if (page === pagination.currentPage) return;
+    if (page < 1) return;
+    if (pagination.totalPages && page > pagination.totalPages) return;
+
+    setPagination((prev) => ({
+      ...prev,
+      currentPage: page,
+      hasNextPage: page < prev.totalPages,
+      hasPreviousPage: page > 1,
+    }));
+    fetchRequests(page, false);
+  };
+
+  // Get status badge component
+  const getStatusBadge = (status) => {
+    const normalizedStatus = normalizeStatusForDisplay(status);
+    const statusConfig = {
+      pending_approval: {
+        color: "bg-yellow-100 text-yellow-800",
+        text: "Pending",
+      },
+      rejected: { color: "bg-red-100 text-red-800", text: "Rejected" },
+      approved: { color: "bg-green-100 text-green-800", text: "Approved" },
+    };
+    const config =
+      statusConfig[normalizedStatus] || statusConfig.pending_approval;
+    return (
+      <span
+        className={`px-2 py-1 rounded-full text-xs font-medium ${config.color}`}
+      >
+        {config.text}
+      </span>
+    );
+  };
+
+  // Get campaign type color
+  const getCampaignTypeColor = (requestType) => {
+    if (!requestType) return "bg-gray-100 text-gray-800 border-gray-300";
+    const type = requestType.toLowerCase();
+    if (type.includes("promotion")) {
+      return "bg-purple-100 text-purple-800 border-purple-300";
+    } else if (type.includes("recruitment")) {
+      return "bg-blue-100 text-blue-800 border-blue-300";
+    }
+    return "bg-gray-100 text-gray-800 border-gray-300";
+  };
+
+  // Helper function to normalize status (reuse logic from StatusBadge)
+  const normalizeStatusForDisplay = (status) => {
+    if (!status) return "pending_approval";
+    if (typeof status === "number") {
+      if (status === 2) return "approved";
+      if (status === 3) return "rejected";
+      return "pending_approval";
+    }
+    const statusLower = String(status).toLowerCase().trim();
+    if (statusLower === "approved" || statusLower === "approve")
+      return "approved";
+    if (statusLower === "rejected" || statusLower === "reject")
+      return "rejected";
+    if (
+      statusLower === "pending" ||
+      statusLower === "pending_approval" ||
+      statusLower === "pending approval"
+    )
+      return "pending_approval";
+    return "pending_approval";
+  };
+
+  // Chỉ hiển thị full loading screen khi là lần đầu load
+  if (isInitialLoad && loading) {
+    return (
+      <div className="bg-white border rounded-lg shadow-sm border-slate-200">
+        <div className="py-12 text-center">
+          <div className="inline-block w-8 h-8 border-b-2 border-blue-600 rounded-full animate-spin"></div>
+          <p className="mt-4 text-sm text-gray-600">Loading data...</p>
+        </div>
+      </div>
+    );
+  }
+
+  if (error) {
+    return (
+      <div className="bg-white border rounded-lg shadow-sm border-slate-200">
+        <div className="p-6">
+          <div className="text-red-600">Error: {error}</div>
+        </div>
+      </div>
+    );
+  }
+
+  return (
+    <div className="bg-white border rounded-lg shadow-sm border-slate-200">
+      <div className="p-6 border-b border-slate-200">
+        <h3 className="mb-3 text-lg font-semibold text-slate-800">
+          Request List ({requests.length})
+        </h3>
+      </div>
+
+      <div className="divide-y divide-slate-200">
+        {loading && !isInitialLoad && (
+          <div className="py-8 text-center">
+            <div className="inline-block w-8 h-8 border-b-2 border-blue-600 rounded-full animate-spin"></div>
+            <p className="mt-4 text-sm text-gray-600">
+              Loading campaign list...
+            </p>
+          </div>
+        )}
+
+        {!loading && requests.length === 0 && (
+          <div className="p-12 text-center">
+            <p className="text-slate-500">No campaigns found</p>
+          </div>
+        )}
+
+        {!loading &&
+          requests.map((campaign) => (
+            <div
+              key={campaign.requestId}
+              className="p-6 transition-colors hover:bg-slate-50"
+            >
+              <div className="flex items-center justify-between">
+                <div className="flex-1">
+                  <div className="mb-2">
+                    <h4 className="text-lg font-semibold text-slate-800">
+                      {campaign.campaignName}
+                    </h4>
+                  </div>
+
+                  <div className="grid grid-cols-1 gap-3 mb-2 md:grid-cols-2 lg:grid-cols-6">
+                    <div>
+                      <span className="text-sm text-slate-600">Position:</span>
+                      <div className="mt-1">
+                        <span
+                          className={`inline-flex items-center px-3 py-1 rounded-full text-xs font-medium border ${getPositionColor(
+                            campaign.position
+                          )}`}
+                        >
+                          {campaign.position || "No position"}
+                        </span>
+                      </div>
+                    </div>
+                    <div>
+                      <span className="text-sm text-slate-600">
+                        Request type:
+                      </span>
+                      <div className="mt-1">
+                        <span
+                          className={`inline-flex items-center px-3 py-1 rounded-full text-xs font-medium border ${getCampaignTypeColor(
+                            campaign.requestType
+                          )}`}
+                        >
+                          {getRequestTypeLabel(campaign.requestType) ||
+                            "No request type"}
+                        </span>
+                      </div>
+                    </div>
+                    <div>
+                      <span className="text-sm text-slate-600">
+                        Target applicants:
+                      </span>
+                      <p className="font-medium text-slate-800">
+                        {(campaign.targetQuantity || 0) + " applicants"}
+                      </p>
+                    </div>
+                    <div>
+                      <span className="text-sm text-slate-600">Status:</span>
+                      <div className="mt-1">
+                        {getStatusBadge(campaign.status)}
+                      </div>
+                    </div>
+                    <div>
+                      <span className="text-sm text-slate-600">Partner:</span>
+                      <div className="mt-1">
+                        <span
+                          className={`inline-flex items-center px-3 py-1 rounded-full text-xs font-medium border ${getPartnerColor(
+                            campaign.partnerName
+                          )}`}
+                        >
+                          {campaign.partnerName || "No partner"}
+                        </span>
+                      </div>
+                    </div>
+                    <div>
+                      <span className="text-sm text-slate-600">Due Date:</span>
+                      <p className="font-medium text-slate-800">
+                        {formatDateFromAPI(campaign.dueDate) || "—"}
+                      </p>
+                    </div>
+                  </div>
+
+                  {campaign.description && (
+                    <p className="text-sm leading-relaxed text-slate-600">
+                      {campaign.description}
+                    </p>
+                  )}
+                </div>
+
+                <div className="flex items-center gap-2 ml-4">
+                  <button
+                    onClick={() =>
+                      navigate(
+                        `/senior-recruiter/requests/${campaign.requestId}`
+                      )
+                    }
+                    className="px-3 py-1 text-sm text-white transition-colors bg-blue-600 rounded-md hover:bg-blue-700"
+                  >
+                    View details
+                  </button>
+                </div>
+              </div>
+            </div>
+          ))}
+      </div>
+
+      {/* Pagination */}
+      <SeniorPagination
+        pagination={pagination}
+        onPageChange={handlePageChange}
+      />
+    </div>
+  );
+};
+
+export default RequestList;
